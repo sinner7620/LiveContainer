@@ -1,0 +1,113 @@
+name: Build endpoint repair (two stages)
+on:
+  push:
+    branches: [fix/remote-endpoint]
+  workflow_dispatch:
+    inputs:
+      sidestore_repository:
+        description: Personal SideStore fork containing the repair
+        required: true
+        type: string
+      sidestore_ref:
+        description: Exact repaired SideStore commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  sidestore:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    outputs:
+      sha256: ${{ steps.digest.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.sidestore_repository || 'sinner7620/SideStore' }}
+          ref: ${{ inputs.sidestore_ref || '3e6cdbaad3f97bfc79a2acf6235d72bd8e903ff4' }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1.6.0
+        with:
+          xcode-version: '27.2'
+      - name: Record build environment
+        run: |
+          mkdir -p build/logs
+          { git rev-parse HEAD; git submodule status --recursive; xcodebuild -version; sw_vers; } | tee build/logs/provenance.txt
+      - name: Install official build tools
+        run: brew install ldid xcbeautify
+      - name: Recovery concurrency and retry checks
+        run: python3 scripts/ci/test_endpoint_recovery.py
+      - name: Official Makefile archive and ad-hoc package
+        shell: bash
+        run: |
+          set -euo pipefail
+          make build fakesign ipa 2>&1 | tee build/logs/build.log
+      - name: Hash stage one
+        id: digest
+        run: |
+          shasum -a 256 SideStore.ipa | tee SHA256SUMS
+          echo "sha256=$(shasum -a 256 SideStore.ipa | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: SideStore-repair
+          path: |
+            SideStore.ipa
+            SHA256SUMS
+            build/logs/
+          if-no-files-found: error
+  livecontainer:
+    needs: sidestore
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      scheme: LiveContainer
+      archive_path: archive
+      SIDESTORE_IPA_SHA256: ${{ needs.sidestore.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1.6.0
+        with:
+          xcode-version: '27.2'
+      - uses: actions/download-artifact@v4
+        with:
+          name: SideStore-repair
+          path: sidestore-input
+      - name: Verify stage one and record provenance
+        run: |
+          cd sidestore-input
+          shasum -a 256 -c SHA256SUMS
+          echo "SIDESTORE_IPA_PATH=$PWD/SideStore.ipa" >> "$GITHUB_ENV"
+          cd ..
+          mkdir -p build/logs
+          { git rev-parse HEAD; git submodule status --recursive; xcodebuild -version; sw_vers; } | tee build/logs/provenance.txt
+      - name: Official dependency preparation
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh .github/prepare_dependencies.sh 2>&1 | tee build/logs/dependencies.log
+      - name: Official Xcode archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release 2>&1 | tee build/logs/archive.log
+      - name: Official dylibify, Intent, Widget and Framework integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/build_github.sh 2>&1 | tee build/logs/package.log
+          shasum -a 256 LiveContainer.ipa LiveContainer+SideStore.ipa | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: LiveContainer-SideStore-repair
+          path: |
+            LiveContainer.ipa
+            LiveContainer+SideStore.ipa
+            SHA256SUMS
+            build/logs/
+          if-no-files-found: error

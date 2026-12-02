@@ -1,3 +1,5 @@
+set -eu
+
 # copy lc
 wget https://github.com/LiveContainer/dylibify/releases/download/1.0/dylibify
 chmod +x dylibify
@@ -41,7 +43,15 @@ mv ./tmp/SideStoreSupport.framework Payload/LiveContainer.app/Frameworks
 
 # download SideStore
 cd tmp
-wget https://github.com/LiveContainer/SideStore/releases/download/nightly/SideStore.ipa
+# The repair workflow supplies the exact stage-one artifact, never a moving nightly.
+if [ -n "${SIDESTORE_IPA_PATH:-}" ]; then
+    : "${SIDESTORE_IPA_SHA256:?stage-one SHA256 is required}"
+    printf '%s  %s\n' "$SIDESTORE_IPA_SHA256" "$SIDESTORE_IPA_PATH" | shasum -a 256 -c - || exit 1
+    cp "$SIDESTORE_IPA_PATH" SideStore.ipa || exit 1
+else
+    echo "Missing SIDESTORE_IPA_PATH: build SideStore with the repair workflow first" >&2
+    exit 1
+fi
 unzip SideStore.ipa
 cd ..
 
@@ -67,8 +77,8 @@ mv ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/PlugIns/AltWidg
 mv ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/AltWidgetExtension ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/LiveWidgetExtension
 
 # Sign
-rm -r .zsign_cache
-find payloadlc/Payload -type d -name "_CodeSignature" -exec rm -r {} +
+rm -rf .zsign_cache
+find Payload -type d -name "_CodeSignature" -exec rm -r {} +
 
 ldid -S.github/sidelc/LiveWidgetExtension_adhoc.xml ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/LiveWidgetExtension
 

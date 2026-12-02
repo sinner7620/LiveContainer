@@ -42,7 +42,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          make build fakesign ipa 2>&1 | tee build/logs/build.log
+          make -B build fakesign ipa 2>&1 | tee build/logs/build.log
       - name: Hash stage one
         id: digest
         run: |
